@@ -22,3 +22,9 @@ services:
           property: connectionString
       - key: ALLOWED_HOSTS
         value: "*"
+      - key: MERCADOPAGO_PUBLIC_KEY
+        sync: false
+      - key: MERCADOPAGO_ACCESS_TOKEN
+        sync: false
+      - key: MERCADOPAGO_WEBHOOK_SECRET
+        sync: false

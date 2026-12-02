@@ -29,6 +29,7 @@ Es fundamental para mantener las dependencias aisladas.
  * En Windows:
    python -m venv venv
 venv\Scripts\activate
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 
  * En macOS/Linux:
    python3 -m venv venv
@@ -64,3 +65,29 @@ python manage.py test
 > Nota: No olvides crear un archivo .env para las variables de entorno sensibles (como SECRET_KEY o credenciales de DB) y añadirlo al .gitignore.
 > 
 ¿Te gustaría que personalice alguna sección específica para una base de datos como PostgreSQL o que añada instrucciones para Docker?
+
+## Mercado Pago (Checkout Pro)
+
+Configura estas variables en el entorno local (`.env`, no lo subas al repositorio) y en el servicio de Render:
+
+```text
+MERCADOPAGO_PUBLIC_KEY=
+MERCADOPAGO_ACCESS_TOKEN=
+MERCADOPAGO_WEBHOOK_SECRET=
+```
+
+Usa credenciales de prueba para desarrollo y credenciales productivas únicamente en producción. En Render, las variables se declaran como secretos no sincronizados en `render.yaml`; agrega sus valores desde el panel del servicio.
+
+En **Tus integraciones → tu aplicación → Webhooks**, configura URL de prueba y de producción con el endpoint:
+
+```text
+https://<dominio-publico>/payments/mp/webhook/
+```
+
+Activa el evento **Pagos** (`payment`), guarda la configuración y copia la clave secreta generada a `MERCADOPAGO_WEBHOOK_SECRET`. El endpoint verifica la firma antes de consultar el pago. No compartas ni incluyas tokens o la clave del webhook en el repositorio.
+
+Checkout reserva el inventario durante 15 minutos y la preferencia se configura para expirar en el mismo plazo. Aplica las migraciones antes de desplegar:
+
+```powershell
+.\venv\Scripts\python.exe manage.py migrate
+```
