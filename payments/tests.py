@@ -330,6 +330,47 @@ class MercadoPagoSuccessViewTests(TestCase):
         self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 0)
 
     @patch('payments.views._get_mp_sdk')
+    def test_success_accepts_verified_payment_with_preference_alias(self, mock_get_sdk):
+        pending = self._create_pending()
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(
+            pending,
+            payment_id='PAY-PREFERENCE-ALIAS',
+            preference_id='provider-preference-alias',
+        )
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self.client.get(reverse('mercadopago_success'), {
+            'payment_id': 'PAY-PREFERENCE-ALIAS',
+            'status': 'approved',
+            'preference_id': self.preference_id,
+        })
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 1)
+
+    @patch('payments.views._get_mp_sdk')
+    def test_approved_payment_with_unmatched_reference_stays_pending(self, mock_get_sdk):
+        pending = self._create_pending()
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(
+            pending,
+            payment_id='PAY-WRONG-REFERENCE',
+            external_reference='another-order',
+        )
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self.client.get(reverse('mercadopago_success'), {
+            'payment_id': 'PAY-WRONG-REFERENCE',
+            'status': 'approved',
+            'preference_id': self.preference_id,
+        })
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('pending', response['Location'])
+        self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 0)
+
+    @patch('payments.views._get_mp_sdk')
     def test_verify_issues_ticket_only_for_matching_approved_payment(self, mock_get_sdk):
         pending = self._create_pending()
         mock_sdk = MagicMock()

@@ -275,10 +275,14 @@ def _reserve_mp_inventory(user, preference_id, cart, external_reference, amount,
 def _validate_approved_mp_payment(payment, pending, expected_payment_id=None):
     if payment.get('status') != 'approved':
         raise ValueError("Mercado Pago aún no confirma el pago.")
-    if str(payment.get('preference_id') or '') != pending.preference_id:
-        raise ValueError("La preferencia del pago no coincide.")
     if str(payment.get('external_reference') or '') != pending.external_reference:
         raise ValueError("La referencia externa del pago no coincide.")
+    provider_preference_id = payment.get('preference_id')
+    if provider_preference_id and str(provider_preference_id) != pending.preference_id:
+        logger.warning(
+            "MP payment preference differs from the local preference; "
+            "the verified external reference matched."
+        )
     if payment.get('currency_id') != MP_CURRENCY:
         raise ValueError("La moneda del pago no coincide.")
 
@@ -566,8 +570,12 @@ def mercadopago_success(request):
         return redirect('my_tickets')
     except ValueError as e:
         logger.warning("MP callback payment validation failed: %s", e)
-        messages.error(request, "No fue posible validar el pago con Mercado Pago.")
-        return redirect('mercadopago_failure')
+        messages.info(
+            request,
+            "Mercado Pago informa un pago, pero aún no pudimos asociarlo a tu compra. "
+            "Tu pedido sigue pendiente de verificación.",
+        )
+        return redirect('mercadopago_pending')
     except Exception as e:
         logger.exception("Error verificando pago desde callback MP: %s", e)
         messages.error(request, "Error procesando tu compra.")
