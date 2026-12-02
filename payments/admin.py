@@ -7,7 +7,14 @@ class PendingMPPaymentAdmin(admin.ModelAdmin):
     list_display = ('user', 'amount', 'processed', 'created_at', 'mp_payment_id')
     list_filter = ('processed',)
     search_fields = ('user__email', 'preference_id', 'mp_payment_id')
-    readonly_fields = ('preference_id', 'mp_payment_id', 'created_at', 'external_reference', 'cart_data')
+    readonly_fields = (
+        'preference_id',
+        'mp_payment_id',
+        'created_at',
+        'reservation_expires_at',
+        'external_reference',
+        'cart_data',
+    )
     ordering = ('-created_at',)
 
 class TransactionDetailInline(admin.TabularInline):

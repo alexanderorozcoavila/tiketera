@@ -18,8 +18,9 @@
                 Tienes un pago pendiente de Mercado Pago
             </div>
             <div style="opacity:.65; font-size:.82rem;">
-                {{ pending_mp_payment.ticket_type.event.title }} —
-                {{ pending_mp_payment.ticket_type.name }} ·
+                {% for item in pending_mp_payment_items %}
+                {{ item.ticket_type.event.title }} — {{ item.ticket_type.name }} × {{ item.quantity }}{% if not forloop.last %}, {% endif %}
+                {% endfor %} ·
                 ${{ pending_mp_payment.amount|floatformat:0 }} CLP
             </div>
         </div>
