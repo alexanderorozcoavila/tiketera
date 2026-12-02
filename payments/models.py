@@ -1,6 +1,7 @@
 import uuid
 from django.db import models
 from django.conf import settings
+from django.utils import timezone
 from tickets.models import Ticket
 
 
@@ -58,6 +59,7 @@ class PendingMPPayment(models.Model):
     external_reference = models.CharField(max_length=100)
     amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     created_at = models.DateTimeField(auto_now_add=True)
+    reservation_expires_at = models.DateTimeField(default=timezone.now, db_index=True)
     processed = models.BooleanField(default=False, db_index=True)
 
 

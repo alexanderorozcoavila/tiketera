@@ -7,6 +7,7 @@ from .models import TicketType, Ticket
 from django.http import JsonResponse, HttpResponseBadRequest
 from events.models import Event, Favorite
 from core.models import SiteSettings
+from django.utils import timezone
 import json
 
 @login_required
@@ -150,9 +151,34 @@ class MyTicketsView(LoginRequiredMixin, ListView):
         ctx = super().get_context_data(**kwargs)
         # Verificar si hay un pago de MP pendiente de confirmar
         from payments.models import PendingMPPayment
-        ctx['pending_mp_payment'] = PendingMPPayment.objects.filter(
-            user=self.request.user, processed=False
+        pending_payment = PendingMPPayment.objects.filter(
+            user=self.request.user,
+            processed=False,
+            reservation_expires_at__gt=timezone.now(),
         ).order_by('-created_at').first()
+        ctx['pending_mp_payment'] = pending_payment
+        pending_items = []
+        if pending_payment:
+            cart_lines = []
+            for ticket_type_id, raw_quantity in pending_payment.cart_data.items():
+                try:
+                    ticket_type_id = int(ticket_type_id)
+                    quantity = int(raw_quantity)
+                except (TypeError, ValueError):
+                    continue
+                if quantity > 0:
+                    cart_lines.append((ticket_type_id, quantity))
+            ticket_types = TicketType.objects.select_related('event').in_bulk(
+                ticket_type_id for ticket_type_id, _ in cart_lines
+            )
+            for ticket_type_id, quantity in cart_lines:
+                ticket_type = ticket_types.get(ticket_type_id)
+                if ticket_type:
+                    pending_items.append({
+                        'ticket_type': ticket_type,
+                        'quantity': quantity,
+                    })
+        ctx['pending_mp_payment_items'] = pending_items
         return ctx
 
 

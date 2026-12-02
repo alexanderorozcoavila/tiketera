@@ -13,11 +13,17 @@ independientes de la red y de las credenciales reales.
 """
 
 from django.test import TestCase, Client
+from django.test import override_settings
 from django.urls import reverse
 from django.contrib.auth import get_user_model
 from unittest.mock import patch, MagicMock
 from tickets.models import TicketType, Ticket
+from payments.models import PendingMPPayment
 from events.models import Event, Venue, Category
+from django.utils import timezone
+from datetime import timedelta
+import hashlib
+import hmac
 import json
 
 User = get_user_model()
@@ -37,6 +43,30 @@ def make_mp_preference_response(preference_id='TEST-PREF-123', status=201):
             'sandbox_init_point': 'https://sandbox.mercadopago.com.ar/checkout/v1/redirect?pref_id=TEST-PREF-123',
         }
     }
+
+
+def make_mp_payment_response(pending, payment_id='PAY-001', **overrides):
+    payment = {
+        'id': payment_id,
+        'status': 'approved',
+        'preference_id': pending.preference_id,
+        'external_reference': pending.external_reference,
+        'transaction_amount': str(pending.amount),
+        'currency_id': 'CLP',
+    }
+    payment.update(overrides)
+    return {'status': 200, 'response': payment}
+
+
+def webhook_signature(resource_id, request_id='request-123', timestamp='1700000000',
+                      secret='webhook-test-secret'):
+    manifest = f"id:{str(resource_id).lower()};request-id:{request_id};ts:{timestamp};"
+    signature = hmac.new(
+        secret.encode('utf-8'),
+        manifest.encode('utf-8'),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"ts={timestamp},v1={signature}", request_id
 
 
 def create_test_fixtures(username='testmp', email=None):
@@ -113,6 +143,12 @@ class MercadoPagoInitViewTests(TestCase):
         self.assertTemplateUsed(response, 'payments/mercadopago_redirect.html')
         self.assertIn('init_point', response.context)
         self.assertIn('mercadopago', response.context['init_point'])
+        preference_data = mock_sdk.preference.return_value.create.call_args[0][0]
+        self.assertTrue(preference_data['expires'])
+        self.assertIn('expiration_date_to', preference_data)
+        self.assertNotIn('identification', preference_data['payer'])
+        pending = PendingMPPayment.objects.get(preference_id='TEST-PREF-123')
+        self.assertGreater(pending.reservation_expires_at, timezone.now())
 
     @patch('payments.views._get_mp_sdk')
     def test_init_sdk_exception_redirects_to_event(self, mock_get_sdk):
@@ -147,6 +183,11 @@ class MercadoPagoInitViewTests(TestCase):
         response = self.client.get(url)
 
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response['Location'],
+            reverse('event_detail', kwargs={'pk': self.event.id}),
+        )
+        self.assertEqual(PendingMPPayment.objects.count(), 0)
 
     def test_init_no_stock_redirects(self):
         """Si no hay stock, redirige al evento con mensaje de error."""
@@ -163,6 +204,57 @@ class MercadoPagoInitViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         storage = list(response.wsgi_request._messages)
         self.assertTrue(any('agotado' in str(m).lower() for m in storage))
+
+    @patch('payments.views._get_mp_sdk')
+    def test_active_pending_checkout_reserves_inventory(self, mock_get_sdk):
+        mock_sdk = MagicMock()
+        mock_sdk.preference.return_value.create.side_effect = [
+            make_mp_preference_response('RESERVATION-1'),
+            make_mp_preference_response('RESERVATION-2'),
+        ]
+        mock_get_sdk.return_value = mock_sdk
+        self.client.login(username='mpinit', password='testpass123')
+        session = self.client.session
+        session['cart'] = {str(self.ticket_type.id): 7}
+        session.save()
+
+        first_response = self.client.get(reverse('mercadopago_init'))
+        self.assertEqual(first_response.status_code, 200)
+
+        session = self.client.session
+        session['cart'] = {str(self.ticket_type.id): 4}
+        session.save()
+        second_response = self.client.get(reverse('mercadopago_init'))
+
+        self.assertEqual(second_response.status_code, 302)
+        self.assertEqual(
+            second_response['Location'],
+            reverse('event_detail', kwargs={'pk': self.event.id}),
+        )
+        self.assertEqual(PendingMPPayment.objects.count(), 1)
+
+    @patch('payments.views._get_mp_sdk')
+    def test_expired_reservation_releases_inventory(self, mock_get_sdk):
+        mock_sdk = MagicMock()
+        mock_sdk.preference.return_value.create.return_value = make_mp_preference_response()
+        mock_get_sdk.return_value = mock_sdk
+        PendingMPPayment.objects.create(
+            preference_id='EXPIRED-PREFERENCE',
+            user=self.user,
+            cart_data={str(self.ticket_type.id): 10},
+            external_reference='expired-order',
+            amount=self.ticket_type.price * 10,
+            reservation_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        self.client.login(username='mpinit', password='testpass123')
+        session = self.client.session
+        session['cart'] = {str(self.ticket_type.id): 10}
+        session.save()
+
+        response = self.client.get(reverse('mercadopago_init'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(PendingMPPayment.objects.count(), 2)
 
 
 # ---------------------------------------------------------------------------
@@ -195,10 +287,14 @@ class MercadoPagoSuccessViewTests(TestCase):
         session.save()
         return pending
 
-    def test_success_approved_creates_ticket(self):
+    @patch('payments.views._get_mp_sdk')
+    def test_success_approved_creates_ticket_only_after_api_confirmation(self, mock_get_sdk):
         """Status approved → crea un ticket y descuenta stock."""
-        self._create_pending()
+        pending = self._create_pending()
         initial_stock = self.ticket_type.quantity_available
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(pending)
+        mock_get_sdk.return_value = mock_sdk
 
         url = reverse('mercadopago_success')
         response = self.client.get(url, {
@@ -213,6 +309,88 @@ class MercadoPagoSuccessViewTests(TestCase):
 
         self.ticket_type.refresh_from_db()
         self.assertEqual(self.ticket_type.quantity_available, initial_stock - 1)
+
+    @patch('payments.views._get_mp_sdk')
+    def test_success_query_approval_does_not_issue_ticket_without_approved_payment(self, mock_get_sdk):
+        pending = self._create_pending()
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(
+            pending,
+            status='rejected',
+        )
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self.client.get(reverse('mercadopago_success'), {
+            'payment_id': 'PAY-FORGED',
+            'status': 'approved',
+            'preference_id': self.preference_id,
+        })
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 0)
+
+    @patch('payments.views._get_mp_sdk')
+    def test_verify_issues_ticket_only_for_matching_approved_payment(self, mock_get_sdk):
+        pending = self._create_pending()
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.search.return_value = {
+            'status': 200,
+            'response': {
+                'results': [{
+                    'id': 'PAY-POLL-001',
+                    'status': 'approved',
+                    'preference_id': pending.preference_id,
+                    'external_reference': pending.external_reference,
+                    'transaction_amount': str(pending.amount),
+                    'currency_id': 'CLP',
+                }]
+            },
+        }
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self.client.get(reverse('mercadopago_verify'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['status'], 'approved')
+        self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 1)
+
+    def test_callback_cannot_access_another_users_pending_preference(self):
+        self._create_pending()
+        other_user = User.objects.create_user(
+            username='other-mp-user',
+            email='other-mp-user@example.com',
+            password='testpass123',
+        )
+        self.client.logout()
+        self.client.login(username=other_user.username, password='testpass123')
+
+        response = self.client.get(reverse('mercadopago_success'), {
+            'payment_id': 'PAY-OTHER',
+            'status': 'approved',
+            'preference_id': self.preference_id,
+        })
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 0)
+
+    @patch('payments.views._get_mp_sdk')
+    def test_payment_amount_mismatch_does_not_issue_ticket(self, mock_get_sdk):
+        pending = self._create_pending()
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(
+            pending,
+            transaction_amount='1',
+        )
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self.client.get(reverse('mercadopago_success'), {
+            'payment_id': 'PAY-WRONG-AMOUNT',
+            'status': 'approved',
+            'preference_id': self.preference_id,
+        })
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 0)
 
     def test_success_pending_redirects_to_pending_page(self):
         """Status pending → redirige a mercadopago_pending."""
@@ -244,9 +422,16 @@ class MercadoPagoSuccessViewTests(TestCase):
         self.assertIn('failure', response['Location'])
         self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 0)
 
-    def test_success_approved_uses_preference_id_param(self):
+    @patch('payments.views._get_mp_sdk')
+    def test_success_approved_uses_preference_id_param(self, mock_get_sdk):
         """Cuando MP envía preference_id en la URL, se usa para encontrar el PendingMPPayment."""
-        self._create_pending()
+        pending = self._create_pending()
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(
+            pending,
+            payment_id='PAY-004',
+        )
+        mock_get_sdk.return_value = mock_sdk
 
         url = reverse('mercadopago_success')
         response = self.client.get(url, {
@@ -311,6 +496,40 @@ class MercadoPagoResultPagesTests(TestCase):
         self.assertIn('/accounts/login', response['Location'])
 
 
+class MercadoPagoPendingBannerTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.user, _, _, self.event, self.ticket_type = create_test_fixtures('mpbanner')
+        self.client.login(username='mpbanner', password='testpass123')
+
+    def _create_pending(self, expires_at):
+        return PendingMPPayment.objects.create(
+            preference_id='BANNER-PREFERENCE',
+            user=self.user,
+            cart_data={str(self.ticket_type.id): 2},
+            external_reference='banner-order',
+            amount=self.ticket_type.price * 2,
+            reservation_expires_at=expires_at,
+        )
+
+    def test_active_pending_payment_shows_cart_from_saved_data(self):
+        self._create_pending(timezone.now() + timedelta(minutes=5))
+
+        response = self.client.get(reverse('my_tickets'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.event.title)
+        self.assertContains(response, f'{self.ticket_type.name} × 2')
+
+    def test_expired_pending_payment_is_not_shown(self):
+        self._create_pending(timezone.now() - timedelta(seconds=1))
+
+        response = self.client.get(reverse('my_tickets'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'mp-recovery-banner')
+
+
 # ---------------------------------------------------------------------------
 # Tests: Webhook IPN
 # ---------------------------------------------------------------------------
@@ -321,39 +540,115 @@ class MercadoPagoWebhookTests(TestCase):
     def setUp(self):
         self.client = Client()
 
+    def _post_signed_webhook(self, payload, resource_id, signature=None, request_id=None):
+        if signature is None:
+            signature, request_id = webhook_signature(resource_id)
+        return self.client.post(
+            reverse('mercadopago_webhook'),
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_SIGNATURE=signature,
+            HTTP_X_REQUEST_ID=request_id,
+        )
+
     def test_webhook_get_returns_405(self):
         """El webhook sólo acepta POST."""
         url = reverse('mercadopago_webhook')
         response = self.client.get(url)
         self.assertEqual(response.status_code, 405)
 
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
     @patch('payments.views._get_mp_sdk')
     def test_webhook_post_payment_notification_returns_200(self, mock_get_sdk):
-        """Notificación de pago válida retorna 200 OK."""
+        """Notificación firmada y pago confirmado crea los boletos."""
+        user, _, _, _, ticket_type = create_test_fixtures('mpwebhook')
+        pending = PendingMPPayment.objects.create(
+            preference_id='TEST-WEBHOOK-PREFERENCE',
+            user=user,
+            cart_data={str(ticket_type.id): 1},
+            external_reference='webhook-order',
+            amount=ticket_type.price,
+            reservation_expires_at=timezone.now() + timedelta(minutes=15),
+        )
         mock_sdk = MagicMock()
-        mock_sdk.payment.return_value.get.return_value = {
-            'response': {
-                'status': 'approved',
-                'external_reference': '1',
-            }
-        }
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(
+            pending,
+            payment_id='12345678',
+        )
         mock_get_sdk.return_value = mock_sdk
 
-        url = reverse('mercadopago_webhook')
-        payload = json.dumps({'type': 'payment', 'data': {'id': '12345678'}})
-        response = self.client.post(url, data=payload, content_type='application/json')
-        self.assertEqual(response.status_code, 200)
+        response = self._post_signed_webhook(
+            {'type': 'payment', 'data': {'id': '12345678'}},
+            '12345678',
+        )
 
-    def test_webhook_post_empty_body_returns_200(self):
-        """Cuerpo vacío no rompe el webhook; siempre retorna 200."""
-        url = reverse('mercadopago_webhook')
-        response = self.client.post(url, data='{}', content_type='application/json')
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(Ticket.objects.filter(buyer=user).count(), 1)
+        pending.refresh_from_db()
+        self.assertTrue(pending.processed)
+        duplicate_response = self._post_signed_webhook(
+            {'type': 'payment', 'data': {'id': '12345678'}},
+            '12345678',
+        )
+        self.assertEqual(duplicate_response.status_code, 200)
+        self.assertEqual(Ticket.objects.filter(buyer=user).count(), 1)
 
-    def test_webhook_accessible_without_session(self):
-        """El webhook es accesible sin autenticación (llamada desde MP)."""
-        url = reverse('mercadopago_webhook')
-        response = self.client.post(url, data='{}', content_type='application/json')
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
+    def test_webhook_rejects_invalid_signature(self):
+        response = self._post_signed_webhook(
+            {'type': 'payment', 'data': {'id': '12345678'}},
+            '12345678',
+            signature='ts=1700000000,v1=invalid',
+            request_id='request-123',
+        )
+        self.assertEqual(response.status_code, 401)
+
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='')
+    def test_webhook_fails_when_secret_is_not_configured(self):
+        response = self.client.post(
+            reverse('mercadopago_webhook'),
+            data='{"type":"payment","data":{"id":"123"}}',
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 503)
+
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
+    def test_webhook_rejects_empty_notification(self):
+        response = self.client.post(
+            reverse('mercadopago_webhook'),
+            data='{}',
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
+    @patch('payments.views._get_mp_sdk')
+    def test_webhook_returns_retryable_error_when_mp_lookup_fails(self, mock_get_sdk):
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.side_effect = RuntimeError('MP unavailable')
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self._post_signed_webhook(
+            {'type': 'payment', 'data': {'id': '12345678'}},
+            '12345678',
+        )
+
+        self.assertEqual(response.status_code, 500)
+
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
+    @patch('payments.views._get_mp_sdk')
+    def test_webhook_accessible_without_session(self, mock_get_sdk):
+        """Webhook autenticado por firma, no por una sesión de usuario."""
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = {
+            'status': 200,
+            'response': {'id': '999999', 'status': 'rejected'},
+        }
+        mock_get_sdk.return_value = mock_sdk
+        response = self._post_signed_webhook(
+            {'type': 'payment', 'data': {'id': '999999'}},
+            '999999',
+        )
         self.assertEqual(response.status_code, 200)
 
 
