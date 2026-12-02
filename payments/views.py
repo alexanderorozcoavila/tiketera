@@ -373,6 +373,21 @@ def _create_ticket_from_pending(pending: PendingMPPayment, mp_payment_id: str):
         return created_tickets[0] if created_tickets else None
 
 
+def _pending_order_for_mp_payment(payment):
+    external_reference = payment.get('external_reference')
+    if external_reference:
+        pending = PendingMPPayment.objects.filter(
+            external_reference=external_reference,
+        ).first()
+        if pending:
+            return pending
+
+    preference_id = payment.get('preference_id')
+    if preference_id:
+        return PendingMPPayment.objects.filter(preference_id=preference_id).first()
+    return None
+
+
 @login_required
 def mercadopago_init(request):
     """
@@ -624,16 +639,27 @@ def mercadopago_verify(request):
 
     try:
         search_resp = _get_mp_sdk().payment().search({
-            "preference_id": pending.preference_id,
+            "external_reference": pending.external_reference,
             "sort": "date_created",
             "criteria": "desc",
         })
         if search_resp.get('status') != 200:
-            raise RuntimeError("Mercado Pago no pudo consultar el estado del pago.")
+            search_error = search_resp.get('response', {})
+            search_message = search_error.get('message') if isinstance(search_error, dict) else None
+            logger.error(
+                "MP payment search failed (status=%s, message=%s)",
+                search_resp.get('status'),
+                search_message,
+            )
+            return JsonResponse(
+                {'status': 'error', 'message': 'Mercado Pago no pudo consultar el pago.'},
+                status=502,
+            )
 
         approved_payment = next((
             payment for payment in search_resp.get('response', {}).get('results', [])
             if payment.get('status') == 'approved'
+            and payment.get('external_reference') == pending.external_reference
         ), None)
 
         if approved_payment:
@@ -720,32 +746,59 @@ def mercadopago_webhook(request):
         return HttpResponse(status=401)
 
     topic = body.get('type') or request.GET.get('type') or request.GET.get('topic', '')
-    if topic != 'payment':
+    if topic not in ('payment', 'merchant_order', 'topic_merchant_order_wh'):
         return HttpResponse(status=200)
 
     try:
-        payment_response = _get_mp_sdk().payment().get(resource_id)
-        if payment_response.get('status') != 200:
-            logger.error("MP webhook payment lookup failed: %s", payment_response.get('status'))
-            return HttpResponse(status=502)
+        sdk = _get_mp_sdk()
+        if topic == 'payment':
+            payment_ids = [resource_id]
+        else:
+            order_response = sdk.merchant_order().get(resource_id)
+            order_status = order_response.get('status')
+            if order_status == 404:
+                logger.warning("MP webhook references unknown merchant order %s.", resource_id)
+                return HttpResponse(status=200)
+            if order_status != 200:
+                logger.error("MP merchant order lookup failed: %s", order_status)
+                return HttpResponse(status=502)
+            order = order_response.get('response', {})
+            payment_ids = [
+                str(payment.get('id'))
+                for payment in order.get('payments', [])
+                if payment.get('id')
+            ]
 
-        payment = payment_response.get('response', {})
-        if payment.get('status') != 'approved':
-            return HttpResponse(status=200)
+        for payment_id in payment_ids:
+            payment_response = sdk.payment().get(payment_id)
+            payment_lookup_status = payment_response.get('status')
+            if payment_lookup_status == 404:
+                logger.warning("MP webhook references unknown payment %s.", payment_id)
+                continue
+            if payment_lookup_status != 200:
+                logger.error("MP webhook payment lookup failed: %s", payment_lookup_status)
+                return HttpResponse(status=502)
 
-        preference_id = payment.get('preference_id')
-        pending = PendingMPPayment.objects.filter(preference_id=preference_id).first()
-        if not pending:
-            logger.info("MP webhook payment %s has no local pending order.", resource_id)
-            return HttpResponse(status=200)
+            payment = payment_response.get('response', {})
+            if payment.get('status') != 'approved':
+                continue
 
-        try:
-            payment_id = _validate_approved_mp_payment(payment, pending, resource_id)
-        except ValueError:
-            logger.exception("MP webhook payment does not match pending order.")
-            return HttpResponse(status=200)
+            pending = _pending_order_for_mp_payment(payment)
+            if not pending:
+                logger.info("MP webhook payment %s has no local pending order.", payment_id)
+                continue
 
-        _create_ticket_from_pending(pending, payment_id)
+            try:
+                verified_payment_id = _validate_approved_mp_payment(
+                    payment,
+                    pending,
+                    payment_id,
+                )
+            except ValueError:
+                logger.exception("MP webhook payment does not match pending order.")
+                continue
+
+            _create_ticket_from_pending(pending, verified_payment_id)
         return HttpResponse(status=200)
     except Exception:
         logger.exception("Error procesando webhook de Mercado Pago.")

@@ -394,6 +394,11 @@ class MercadoPagoSuccessViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['status'], 'approved')
         self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 1)
+        mock_sdk.payment.return_value.search.assert_called_once_with({
+            'external_reference': pending.external_reference,
+            'sort': 'date_created',
+            'criteria': 'desc',
+        })
 
     def test_callback_cannot_access_another_users_pending_preference(self):
         self._create_pending()
@@ -570,6 +575,42 @@ class MercadoPagoPendingBannerTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'mp-recovery-banner')
 
+    @patch('payments.views._get_mp_sdk')
+    def test_banner_recovery_flow_creates_ticket_and_returns_to_ticket_page(self, mock_get_sdk):
+        pending = self._create_pending(timezone.now() + timedelta(minutes=5))
+        initial_stock = self.ticket_type.quantity_available
+        page_response = self.client.get(reverse('my_tickets'))
+
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.search.return_value = {
+            'status': 200,
+            'response': {
+                'results': [{
+                    'id': 'PAY-BANNER-001',
+                    'status': 'approved',
+                    'preference_id': pending.preference_id,
+                    'external_reference': pending.external_reference,
+                    'transaction_amount': str(pending.amount),
+                    'currency_id': 'CLP',
+                }]
+            },
+        }
+        mock_get_sdk.return_value = mock_sdk
+
+        recovery_response = self.client.get(reverse('mercadopago_verify'))
+
+        self.assertEqual(page_response.status_code, 200)
+        self.assertContains(page_response, 'mp-recovery-banner')
+        self.assertEqual(recovery_response.status_code, 200)
+        self.assertEqual(recovery_response.json()['status'], 'approved')
+        ticket_page = self.client.get(recovery_response.json()['redirect'])
+        self.assertEqual(ticket_page.status_code, 200)
+        self.assertEqual(Ticket.objects.filter(buyer=self.user).count(), 2)
+        pending.refresh_from_db()
+        self.assertTrue(pending.processed)
+        self.ticket_type.refresh_from_db()
+        self.assertEqual(self.ticket_type.quantity_available, initial_stock - 2)
+
 
 # ---------------------------------------------------------------------------
 # Tests: Webhook IPN
@@ -635,6 +676,43 @@ class MercadoPagoWebhookTests(TestCase):
         self.assertEqual(Ticket.objects.filter(buyer=user).count(), 1)
 
     @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
+    @patch('payments.views._get_mp_sdk')
+    def test_merchant_order_webhook_finds_and_processes_approved_payment(self, mock_get_sdk):
+        user, _, _, _, ticket_type = create_test_fixtures('mpmerchantorder')
+        pending = PendingMPPayment.objects.create(
+            preference_id='TEST-MERCHANT-ORDER-PREFERENCE',
+            user=user,
+            cart_data={str(ticket_type.id): 1},
+            external_reference='merchant-order-external-reference',
+            amount=ticket_type.price,
+            reservation_expires_at=timezone.now() + timedelta(minutes=15),
+        )
+        mock_sdk = MagicMock()
+        mock_sdk.merchant_order.return_value.get.return_value = {
+            'status': 200,
+            'response': {'payments': [{'id': 'PAY-MERCHANT-ORDER-001'}]},
+        }
+        mock_sdk.payment.return_value.get.return_value = make_mp_payment_response(
+            pending,
+            payment_id='PAY-MERCHANT-ORDER-001',
+            preference_id='provider-preference-alias',
+        )
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self._post_signed_webhook(
+            {
+                'type': 'topic_merchant_order_wh',
+                'data': {'id': 'MERCHANT-ORDER-001'},
+            },
+            'MERCHANT-ORDER-001',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Ticket.objects.filter(buyer=user).count(), 1)
+        pending.refresh_from_db()
+        self.assertTrue(pending.processed)
+
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
     def test_webhook_rejects_invalid_signature(self):
         response = self._post_signed_webhook(
             {'type': 'payment', 'data': {'id': '12345678'}},
@@ -661,6 +739,23 @@ class MercadoPagoWebhookTests(TestCase):
             content_type='application/json',
         )
         self.assertEqual(response.status_code, 400)
+
+    @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
+    @patch('payments.views._get_mp_sdk')
+    def test_webhook_acknowledges_unknown_payment_used_by_simulator(self, mock_get_sdk):
+        mock_sdk = MagicMock()
+        mock_sdk.payment.return_value.get.return_value = {
+            'status': 404,
+            'response': {'message': 'Payment not found'},
+        }
+        mock_get_sdk.return_value = mock_sdk
+
+        response = self._post_signed_webhook(
+            {'type': 'payment', 'data': {'id': '123456'}},
+            '123456',
+        )
+
+        self.assertEqual(response.status_code, 200)
 
     @override_settings(MERCADOPAGO_WEBHOOK_SECRET='webhook-test-secret')
     @patch('payments.views._get_mp_sdk')
