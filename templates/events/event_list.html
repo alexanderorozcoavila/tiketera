@@ -13,7 +13,6 @@
       <p class="hero-desc">Bandas chilenas, gigantes internacionales y festivales pasando por tu ciudad. Compra rápido, sin vueltas, sin sustos.</p>
       <div class="hero-cta">
         <a href="{% url 'all_filter_event' %}" class="btn-primary" style="display: inline-block; text-align: center; text-decoration: none;">VER EVENTOS ⚡</a>
-        <!-- <a href="{% url 'all_filter_event' %}" class="btn-ghost" style="display: inline-block; text-align: center; text-decoration: none;">→ festivales</a> -->
       </div>
     </section>
 
@@ -70,9 +69,6 @@
     <h2 class="section-title">
       <span class="bolt">⚡</span> Próximos eventos
     </h2>
-    <!-- <a class="section-link" href="#todos-seccion">
-      VER CALENDARIO ⌚
-    </a> -->
   </div>
   <div class="list-events" id="upcoming-list">
     {% for event in upcoming_events %}
@@ -159,13 +155,6 @@
             <div class="benefit-desc">Webpay Plus + Mercado Pago.</div>
           </div>
         </div>
-        <!-- <div class="benefit">
-          <div class="benefit-icon">★</div>
-          <div class="benefit-text">
-            <div class="benefit-title">Acceso exclusivo</div>
-            <div class="benefit-desc">Pre-ventas Club Voltaje.</div>
-          </div>
-        </div> -->
         <div class="benefit">
           <div class="benefit-icon">☎</div>
           <div class="benefit-text">
