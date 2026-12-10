@@ -22,8 +22,8 @@ from events import views
 
 urlpatterns = [
     path('admin/', admin.site.urls),
-    path('accounts/', include('django.contrib.auth.urls')),
     path('accounts/', include('users.urls')),
+    path('accounts/', include('django.contrib.auth.urls')),
     path('', include('events.urls')),
     path('tickets/', include('tickets.urls')),
     path('payments/', include('payments.urls')),

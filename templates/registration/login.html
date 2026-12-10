@@ -1,28 +1,41 @@
+
 {% extends 'base.html' %}
 {% block content %}
 
-
 <section class="auth-section">
     <div class="auth-container">
-        
+
         <div class="auth-header">
             <div class="auth-kicker">// FASTITICKET ACCESS</div>
             <h1>INICIAR SESIÓN</h1>
-            <p>Ingresa tus credenciales para acceder a tus tickets y beneficios del Club Voltaje.</p>
+            <p>
+                Ingresa tus credenciales para acceder a tus tickets y beneficios del Club Voltaje.
+            </p>
         </div>
 
         <form method="post" class="auth-form">
             {% csrf_token %}
-            
             {% for field in form %}
                 <div class="auth-field">
-                    <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    <label for="{{ field.id_for_label }}">
+                        {{ field.label }}
+                    </label>
+
                     {{ field }}
+
                     {% if field.errors %}
-                        <span class="auth-error">// {{ field.errors|join:", " }}</span>
+                        <span class="auth-error">
+                            // {{ field.errors|join:", " }}
+                        </span>
                     {% endif %}
                 </div>
             {% endfor %}
+
+            {% if form.non_field_errors %}
+                <div class="auth-error">
+                    // {{ form.non_field_errors|join:", " }}
+                </div>
+            {% endif %}
 
             <button type="submit" class="auth-submit">
                 INGRESAR ⚡
@@ -30,8 +43,13 @@
         </form>
 
         <div class="auth-footer">
-            <a href="{% url 'password_reset' %}">¿Olvidaste tu contraseña?</a>
-            <a href="{% url 'register' %}">Crear cuenta</a>
+            <a href="{% url 'password_reset' %}">
+                ¿Olvidaste tu contraseña?
+            </a>
+
+            <a href="{% url 'register' %}">
+                Crear cuenta
+            </a>
         </div>
 
     </div>
