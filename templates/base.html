@@ -2077,6 +2077,131 @@
     .custom-form-container input:focus {
         border-color: rgba(255, 255, 255, 0.2);
     }
+
+    @media (max-width: 768px) {
+        .app { grid-template-columns: 1fr; }
+        .sidebar { display: none; }
+    }
+
+    /* =========================================
+      MOBILE OFF-CANVAS MENU
+    ========================================= */
+
+    /* Botón hamburguesa: oculto en PC */
+    .mobile-menu-btn {
+        display: none;
+        width: 42px;
+        height: 42px;
+        padding: 9px;
+        background: var(--carbono);
+        border: 1px solid var(--linea);
+        cursor: pointer;
+        flex-direction: column;
+        justify-content: center;
+        gap: 5px;
+        flex-shrink: 0;
+        z-index: 1002;
+    }
+
+    .mobile-menu-btn span {
+        display: block;
+        width: 100%;
+        height: 2px;
+        background: var(--voltaje);
+        transition: transform 0.3s ease, opacity 0.3s ease;
+    }
+
+    /* Animación del botón */
+    .mobile-menu-btn.active span:nth-child(1) {
+        transform: translateY(7px) rotate(45deg);
+    }
+
+    .mobile-menu-btn.active span:nth-child(2) {
+        opacity: 0;
+    }
+
+    .mobile-menu-btn.active span:nth-child(3) {
+        transform: translateY(-7px) rotate(-45deg);
+    }
+
+    /* Fondo oscuro */
+    .mobile-menu-overlay {
+        display: none;
+    }
+
+    /* Solo dispositivos móviles */
+    @media (max-width: 768px) {
+
+        .app {
+            grid-template-columns: 1fr;
+        }
+
+        /* Mostrar botón */
+        .mobile-menu-btn {
+            display: flex;
+        }
+
+        /* Sidebar deslizante */
+        .sidebar {
+            display: flex !important;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 280px;
+            max-width: 85vw;
+            height: 100dvh;
+            box-sizing: border-box;
+            z-index: 1001;
+
+            transform: translateX(-100%);
+            transition: transform 0.35s ease;
+
+            overflow-y: auto;
+            box-shadow: 10px 0 35px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Sidebar abierto */
+        .sidebar.open {
+            transform: translateX(0);
+        }
+
+        /* Overlay */
+        .mobile-menu-overlay {
+            display: block;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.75);
+            backdrop-filter: blur(3px);
+            z-index: 1000;
+
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.3s ease, visibility 0.3s ease;
+        }
+
+        .mobile-menu-overlay.active {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        /* Header móvil */
+        .app-header {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .search-box {
+            flex: 1;
+            min-width: 0;
+        }
+
+        /* Evitar scroll cuando el menú está abierto */
+        body.menu-open {
+            overflow: hidden;
+        }
+    }
+
     </style>
     </head>
 <body>
@@ -2103,7 +2228,7 @@
 
 <div class="app">
 
-  <aside class="sidebar">
+  <aside class="sidebar" id="mainSidebar">
     <a href="/" class="logo">
       <div>
         <div class="logo-mark">FASTICKET<span class="bolt">⚡</span></div>
@@ -2113,8 +2238,6 @@
     <nav class="nav-main">
       <a href="/" class="nav-item active" data-view="home"><span class="icon">⌂</span> INICIO</a>
       <a href="/#destacados-seccion" class="nav-item" data-view="conciertos"><span class="icon">♫</span> EVENTOS</a>
-      <!-- <a href="#generos-seccion" class="nav-item" data-view="conciertos"><span class="icon">✦</span> FESTIVALES</a> -->
-      <!-- <button class="nav-item" data-view="conciertos"><span class="icon">♣</span> BANDAS</button> -->
       <a href="{% url 'my_favorite' %}" class="nav-item {% if request.path == '/mis-favoritos/' %}active{% endif %}" data-view="favoritos"> <span class="icon">♡</span> FAVORITOS</a>
       <a href="{% url 'my_tickets' %}" class="nav-item" data-view="mistickets">
         <svg width="14" height="14" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 16">
@@ -2130,7 +2253,6 @@
         <div class="account-wrapper">
           <div class="account-menu-dropdown">
             <a href="{% url 'profile' %}" class="dropdown-link">✦ Mi Perfil</a>
-            <!-- <a href="{% url 'my_tickets' %}" class="dropdown-link">▣ Mis Tickets</a> -->
             <form action="{% url 'logout' %}" method="post" style="margin: 0; padding: 0;">
               {% csrf_token %}
               <button type="submit" class="dropdown-link logout-btn-action">⚡ Cerrar Sesión</button>
@@ -2149,12 +2271,30 @@
     </div>
   </aside>
 
+  <div class="mobile-menu-overlay" id="mobileMenuOverlay"></div>
+
   <main class="content">
     <header class="app-header">
+
+      <!-- Botón visible únicamente en celulares -->
+      <button
+        type="button"
+        class="mobile-menu-btn"
+        id="mobileMenuBtn"
+        aria-label="Abrir menú de navegación"
+        aria-controls="mainSidebar"
+        aria-expanded="false"
+      >
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+
       <div class="search-box">
         <span class="search-icon">⌕</span>
         <input type="text" id="searchInput" placeholder="busca bandas, conciertos, festivales..." />
       </div>
+
     </header>
 
    <div>
@@ -2172,16 +2312,12 @@
           <h5>Navega</h5>
           <ul>
             <li><a href="#">Eventos</a></li>
-            <!-- <li><a href="#">Festivales</a></li> -->
-            <!-- <li><a href="#">Bandas</a></li> -->
           </ul>
         </div>
         <div class="footer-col">
           <h5>Ayuda</h5>
           <ul>
-            <!-- <li><a href="#">Preguntas frecuentes</a></li>
-            <li><a href="#">Cómo comprar</a></li>
-            <li><a href="#">Devoluciones</a></li> -->
+     
             <li><a href="{% url 'help' %}">Contacto</a></li>
           </ul>
         </div>
@@ -2191,17 +2327,8 @@
             <li><a href="{% url 'terminos_clientes' %}">Términos Clientes</a></li>
             <li><a href="{% url 'terminos_productores' %}">Términos Productores</a></li>
             <li><a href="{% url 'privacidad' %}">Privacidad</a></li>
-            <!-- <li><a href="#">Cookies</a></li> -->
           </ul>
         </div>
-        <!-- <div class="footer-col">
-          <h5>Newsletter</h5>
-          <p style="font-size:0.75rem; opacity:0.7; line-height:1.5;">Bandas favoritas y próximos shows directo a tu correo.</p>
-          <div class="newsletter-input">
-            <input type="email" placeholder="tu@correo.cl" />
-            <button>→</button>
-          </div>
-        </div> -->
       </div>
       <div class="footer-bottom">
         <span>// fasticket · vlt//001 · v1.0</span>
@@ -2275,5 +2402,76 @@
       setActive('home');
     }
   });
+
+
+/* =========================================
+   MOBILE OFF-CANVAS MENU
+========================================= */
+
+document.addEventListener("DOMContentLoaded", function () {
+
+    const menuBtn = document.getElementById("mobileMenuBtn");
+    const sidebar = document.getElementById("mainSidebar");
+    const overlay = document.getElementById("mobileMenuOverlay");
+
+    if (!menuBtn || !sidebar || !overlay) return;
+
+    const mobileBreakpoint = window.matchMedia("(max-width: 768px)");
+
+    function openMenu() {
+        if (!mobileBreakpoint.matches) return;
+
+        sidebar.classList.add("open");
+        overlay.classList.add("active");
+        menuBtn.classList.add("active");
+        document.body.classList.add("menu-open");
+
+        menuBtn.setAttribute("aria-expanded", "true");
+        menuBtn.setAttribute("aria-label", "Cerrar menú de navegación");
+    }
+
+    function closeMenu() {
+        sidebar.classList.remove("open");
+        overlay.classList.remove("active");
+        menuBtn.classList.remove("active");
+        document.body.classList.remove("menu-open");
+
+        menuBtn.setAttribute("aria-expanded", "false");
+        menuBtn.setAttribute("aria-label", "Abrir menú de navegación");
+    }
+
+    // Abrir y cerrar desde el botón
+    menuBtn.addEventListener("click", function () {
+        if (sidebar.classList.contains("open")) {
+            closeMenu();
+        } else {
+            openMenu();
+        }
+    });
+
+    // Cerrar al tocar el fondo
+    overlay.addEventListener("click", closeMenu);
+
+    // Cerrar al seleccionar una opción
+    sidebar.querySelectorAll(".nav-item, .logo").forEach(function (link) {
+        link.addEventListener("click", closeMenu);
+    });
+
+    // Cerrar con Escape
+    document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+            closeMenu();
+        }
+    });
+
+    // Si cambia de celular a PC, limpiar el estado móvil
+    mobileBreakpoint.addEventListener("change", function (event) {
+        if (!event.matches) {
+            closeMenu();
+        }
+    });
+
+});
+
 </script>
 </html>
